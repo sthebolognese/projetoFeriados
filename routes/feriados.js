@@ -1,0 +1,112 @@
+const express = require('express')
+const router = express('sequelize');
+const{Op} = require('sequelize');
+const feriado = require('../models/Feriado')
+
+const {
+    toISO,
+    validarDataISO,
+    buscarFeriadoPorData,
+    buscarFeriadoPorNome
+} = require('../helpers/feriadoUtils.js');
+
+
+//CRIAÇAO DAS ROTAS 
+
+//criar a rota GET - listar todos os feriados ( select *)
+router.get('/feriados', async (req, res)=>{
+    const feriados = await Feriado.findAll({order: [['data', 'ASC']]});
+    res.json({feriados})
+});
+
+
+//CRIAR UMA ROTA (GET), PARA BUSCAR FERIADO POR NOME
+
+router.get('/feriado/nome/:nome', async (req, res)=>{
+    const nome = (req.params.nome || '').trim();
+    if(!nome) return res.status(400).json({erro: 'Informe um nome'});
+    const feriado = await Feriado.findOne({
+        where:{nome: {[Op.substring]:nome}},
+        order: [['data', 'ASC']]
+    });
+    feriado ? res.json(feriado) : res.status(404).json({erro: 'Feriado não encontrado'})
+})
+//Rota Prox. Feriado (>=Hoje) 
+router.get('/feriado/proximo', async (req, res)=>{
+    const hoje = toISO(new Date());
+    const proximo = await Feriado.findOne({
+        where:{data:{[Op.gte]: hoje}},
+        order:[['data', 'ASC']]
+    });
+    if(!proximo) return res.json({mensagem: 'Nenhum feriado futuro'})
+    
+    const dias = Math.ceil((new Date(proximo.data) - new Date()) / (1000*60*60*24))
+    res.json({... proximo.toJSON(), dias});
+})
+
+//CRIAR A ROTA POST DE CADASTRAR FERIADO
+
+router.post('/cadastroFeriado', async (req, res) => {
+  const { data, nome } = req.body || {};
+  if (!data || !nome) return res.status(400).json({ erro: 'Informe data (YYYY-MM-DD) e nome' });
+
+  const iso = toISO(data);
+  if (!validarDataISO(iso)) return res.status(400).json({ erro: 'Data inválida. Use YYYY-MM-DD' });
+
+  try {
+    const novo = await Feriado.create({ data: iso, nome: String(nome).trim() });
+    res.status(201).json(novo);
+  } catch (e) {
+    if (String(e).includes('ER_DUP_ENTRY')) {
+      return res.status(409).json({ erro: 'Já existe feriado nesta data' });
+    }
+    res.status(500).json({ erro: 'Falha ao cadastrar', detalhe: String(e) });
+  }
+});
+
+// 5) Atualizar (busca pela data da URL)
+router.put('/feriado/:data', async (req, res) => {
+  const dataAlvo = toISO(req.params.data);
+  if (!validarDataISO(dataAlvo)) {
+    return res.status(400).json({ erro: 'Data inválida na URL. Use YYYY-MM-DD' });
+  }
+
+  const feriado = await Feriado.findOne({ where: { data: dataAlvo } });
+  if (!feriado) return res.status(404).json({ erro: 'Feriado não encontrado para a data informada' });
+
+  const { nome, data } = req.body || {};
+  if (nome !== undefined) feriado.nome = String(nome).trim();
+
+  if (data !== undefined) {
+    const nova = toISO(data);
+    if (!validarDataISO(nova)) return res.status(400).json({ erro: 'Nova data inválida. Use YYYY-MM-DD' });
+    // se tentar duplicar data existente, MySQL bloqueará; tratamos o erro abaixo
+    feriado.data = nova;
+  }
+
+  try {
+    await feriado.save();
+    res.json(feriado);
+  } catch (e) {
+    if (String(e).includes('ER_DUP_ENTRY')) {
+      return res.status(409).json({ erro: 'Já existe feriado nesta data' });
+    }
+    res.status(500).json({ erro: 'Falha ao atualizar', detalhe: String(e) });
+  }
+});
+
+// 6) Deletar (pela data)
+router.delete('/feriado/:data', async (req, res) => {
+  const dataAlvo = toISO(req.params.data);
+  if (!validarDataISO(dataAlvo)) {
+    return res.status(400).json({ erro: 'Data inválida. Use YYYY-MM-DD' });
+  }
+
+  const feriado = await Feriado.findOne({ where: { data: dataAlvo } });
+  if (!feriado) return res.status(404).json({ erro: 'Feriado não encontrado para a data informada' });
+
+  await feriado.destroy();
+  res.status(200).json({ removido: feriado });
+});
+
+module.express = router;
